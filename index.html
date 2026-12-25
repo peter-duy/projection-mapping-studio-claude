@@ -47,6 +47,8 @@ button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid
 
 /* ---- play mode: nothing but the mapped visuals ---- */
 body.playing .ui,body.playing #overlay{display:none!important}
+#outputVideo{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#000;z-index:60;display:none}
+body.playing #outputVideo{display:block}
 body.playing,body.playing #stage{cursor:none}
 
 /* ---- while a pin or quad is being dragged, floating UI fades so the whole canvas stays visible ---- */
@@ -1701,6 +1703,20 @@ function acquireWake(){
     navigator.wakeLock.request('screen').then(w => { wake = w; w.addEventListener('release', () => { wake = null; }); }).catch(() => {});
   } catch (e){}
 }
+let outputVideo = null;
+function ensureOutputVideo(){
+  if (outputVideo) return outputVideo;
+  const v = document.createElement('video');
+  v.id = 'outputVideo'; v.muted = true; v.defaultMuted = true; v.autoplay = true; v.controls = false;
+  v.playsInline = false; v.removeAttribute('playsinline');
+  v.setAttribute('x-webkit-airplay', 'allow');
+  try { v.disableRemotePlayback = false; } catch (e){}
+  v.addEventListener('webkitendfullscreen', () => { if (playing) exitPlay(); });
+  v.addEventListener('click', () => { if (playing && performance.now() - playEnteredAt > 500) exitPlay(); });
+  document.body.appendChild(v);
+  outputVideo = v;
+  return v;
+}
 function enterPlay(){
   if (playing) return;
   playing = true; playEnteredAt = performance.now(); playDown = null;
@@ -1708,11 +1724,36 @@ function enterPlay(){
   document.body.classList.add('playing');
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   syncPlayback(); acquireWake(); drawOverlay();
+  // Play must trigger real native video playback fullscreen, so iPhone/AirPlay
+  // sends a clean video window and the floating island never appears.
+  try {
+    const v = ensureOutputVideo();
+    const stream = glc.captureStream ? glc.captureStream(30) : null;
+    if (stream) v.srcObject = stream;
+    const p = v.play(); if (p && p.catch) p.catch(() => {});
+    const goFull = () => {
+      if (!playing) return;
+      try {
+        if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+        else if (v.requestFullscreen) { const q = v.requestFullscreen(); if (q && q.catch) q.catch(() => {}); }
+      } catch (e){}
+    };
+    if (v.readyState >= 1) goFull();
+    else { v.addEventListener('loadedmetadata', goFull, { once:true }); setTimeout(goFull, 600); }
+  } catch (e){}
 }
 function exitPlay(){
   if (!playing) return;
   playing = false; playDown = null;
   document.body.classList.remove('playing');
+  try {
+    if (outputVideo){
+      if (outputVideo.webkitExitFullscreen && outputVideo.webkitDisplayingFullscreen) outputVideo.webkitExitFullscreen();
+      outputVideo.pause();
+      if (outputVideo.srcObject){ outputVideo.srcObject.getTracks().forEach(t => t.stop()); outputVideo.srcObject = null; }
+    }
+    if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen();
+  } catch (e){}
   markOverlay();
 }
 const fsActive = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
